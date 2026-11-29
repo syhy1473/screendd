@@ -30,13 +30,23 @@
 - 关闭：仅当当前值仍是最大值时才写回保存值，避免覆盖用户手动改的设置
 - 状态一律以系统真实值为准，应用自己的标记只做辅助
 
+### 磁贴状态为什么不会「误灭」
+
+磁贴熄灭的根因通常是**显示**链路，而不是系统值被改了。这里做了三重保障：
+
+1. 每次下拉控制中心（`onStartListening`）都重新读系统真值刷新；
+2. 监听 `SCREEN_OFF_TIMEOUT` 变化，值一变立刻同步磁贴；
+3. 设置项**暂时读不到**时（开机早期、长待机后、SystemUI 重启）用上次已知状态兜底，
+   绝不用 `getInt` 的默认值冒充真实值 —— 否则会被误判成「1 分钟」而显示成熄灭。
+
 ## 构建
 
 - Kotlin + AndroidX + Material3，AGP 9.5.1，Gradle 9.9.0
 - `minSdk 26` / `targetSdk 35` / `compileSdk 37`
+- 工具链：Temurin 17 + Android cmdline-tools + platform-37.0 + build-tools 36.0.0
+  （纯命令行，不依赖 Android Studio；`local.properties` 的 `sdk.dir` 指向本地 SDK）
+- 调试签名用仓库内 `keystore/debug.keystore`，避免写 `~/.android`
 
 ## 说明
 
 自用小工具，debug 签名打包。OriginOS 6 下最大自动锁屏时长为 10 分钟。
-
-<!-- push test: 2026-11-17 12:48:01 -->

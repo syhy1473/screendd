@@ -10,7 +10,8 @@ import android.provider.Settings
  * 设计要点：
  * - 开启时把「当前值」存进 SharedPreferences，再写入最大值；
  * - 关闭时只有「当前值仍是最大值」才写回保存值，避免覆盖用户手动改的值；
- * - 磁贴/界面状态一律以系统真实值为准，应用自己的标记只做辅助。
+ * - 磁贴/界面状态一律以系统真实值为准，但读取失败时用上次已知状态兜底，
+ *   避免 SettingsProvider 暂时读不到（开机中、长待机后、SystemUI 重启）时把状态误判为「关」。
  */
 object TimeoutRepository {
 
@@ -23,20 +24,48 @@ object TimeoutRepository {
     private const val PREFS = "screendd_prefs"
     private const val KEY_SAVED = "saved_timeout"
     private const val KEY_ENABLED = "enabled"
+    private const val KEY_LAST_AT_MAX = "last_at_max"
 
     private fun prefs(ctx: Context): SharedPreferences =
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     fun canWrite(ctx: Context): Boolean = Settings.System.canWrite(ctx)
 
-    fun currentTimeout(ctx: Context): Int =
-        Settings.System.getInt(
-            ctx.contentResolver,
-            Settings.System.SCREEN_OFF_TIMEOUT,
-            DEFAULT_TIMEOUT_MS
-        )
+    /**
+     * 读系统值；读不到（键不存在 / 值不是数字）时返回 null。
+     *
+     * 注意：不要用 getInt 的默认值，因为默认值和真实值无法区分——
+     * 开机早期或 SystemUI 刚重启时设置项可能暂时读不到，
+     * 那样会被误判成「1 分钟」，磁贴就显示成熄灭了。
+     */
+    fun readTimeoutOrNull(ctx: Context): Int? = try {
+        Settings.System.getString(ctx.contentResolver, Settings.System.SCREEN_OFF_TIMEOUT)
+            ?.trim()
+            ?.toIntOrNull()
+    } catch (_: Exception) {
+        null
+    }
 
-    fun isAtMax(ctx: Context): Boolean = currentTimeout(ctx) == MAX_TIMEOUT_MS
+    fun currentTimeout(ctx: Context): Int = readTimeoutOrNull(ctx) ?: DEFAULT_TIMEOUT_MS
+
+    /**
+     * 是否处于「最大锁屏时长」状态。
+     *
+     * 读到真实值时以真实值为准并记下；读不到时用上次记下的状态兜底，
+     * 这样短暂读不到设置项不会让磁贴状态翻转。
+     */
+    fun isAtMax(ctx: Context): Boolean {
+        val v = readTimeoutOrNull(ctx)
+        if (v != null) {
+            val atMax = v == MAX_TIMEOUT_MS
+            val p = prefs(ctx)
+            if (p.getBoolean(KEY_LAST_AT_MAX, false) != atMax) {
+                p.edit().putBoolean(KEY_LAST_AT_MAX, atMax).apply()
+            }
+            return atMax
+        }
+        return prefs(ctx).getBoolean(KEY_LAST_AT_MAX, false)
+    }
 
     fun savedTimeout(ctx: Context): Int =
         prefs(ctx).getInt(KEY_SAVED, DEFAULT_TIMEOUT_MS)
@@ -48,15 +77,19 @@ object TimeoutRepository {
     fun enable(ctx: Context): Boolean {
         if (!canWrite(ctx)) return false
         val cur = currentTimeout(ctx)
+        // 当前已经是最大值时不覆盖保存值，否则关闭会「恢复」成最大值，等于关不掉
+        val toSave = if (cur == MAX_TIMEOUT_MS) savedTimeout(ctx) else cur
         prefs(ctx).edit()
-            .putInt(KEY_SAVED, cur)
+            .putInt(KEY_SAVED, toSave)
             .putBoolean(KEY_ENABLED, true)
             .apply()
-        return Settings.System.putInt(
+        val ok = Settings.System.putInt(
             ctx.contentResolver,
             Settings.System.SCREEN_OFF_TIMEOUT,
             MAX_TIMEOUT_MS
         )
+        if (ok) prefs(ctx).edit().putBoolean(KEY_LAST_AT_MAX, true).apply()
+        return ok
     }
 
     /** 关闭：若当前仍是最大值，写回保存值；否则只把标记置为关闭。 */
@@ -71,7 +104,10 @@ object TimeoutRepository {
         } else {
             true
         }
-        prefs(ctx).edit().putBoolean(KEY_ENABLED, false).apply()
+        prefs(ctx).edit()
+            .putBoolean(KEY_ENABLED, false)
+            .putBoolean(KEY_LAST_AT_MAX, false)
+            .apply()
         return ok
     }
 
@@ -83,7 +119,10 @@ object TimeoutRepository {
             Settings.System.SCREEN_OFF_TIMEOUT,
             DEFAULT_TIMEOUT_MS
         )
-        prefs(ctx).edit().putBoolean(KEY_ENABLED, false).apply()
+        prefs(ctx).edit()
+            .putBoolean(KEY_ENABLED, false)
+            .putBoolean(KEY_LAST_AT_MAX, false)
+            .apply()
         return ok
     }
 
